@@ -160,6 +160,30 @@ pub enum OrderKind {
     Limit,
 }
 
+/// China futures open/close offset flag.
+#[derive(
+    Debug,
+    Copy,
+    Clone,
+    Eq,
+    PartialEq,
+    Ord,
+    PartialOrd,
+    Hash,
+    Default,
+    Deserialize,
+    Serialize,
+    Display,
+)]
+pub enum Offset {
+    /// Derive from the current position on the execution side.
+    #[default]
+    Auto,
+    Open,
+    CloseToday,
+    CloseYesterday,
+}
+
 #[derive(
     Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize, Display,
 )]

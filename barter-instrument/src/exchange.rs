@@ -34,6 +34,8 @@ pub enum ExchangeId {
     Other,
     Simulated,
     Mock,
+    /// China futures via CTP (one execution server covering all six exchanges).
+    Ctp,
     BinanceFuturesCoin,
     BinanceFuturesUsd,
     BinanceOptions,
@@ -83,6 +85,7 @@ impl ExchangeId {
             ExchangeId::Other => "other",
             ExchangeId::Simulated => "simulated",
             ExchangeId::Mock => "mock",
+            ExchangeId::Ctp => "ctp",
             ExchangeId::BinanceFuturesCoin => "binance_futures_coin",
             ExchangeId::BinanceFuturesUsd => "binance_futures_usd",
             ExchangeId::BinanceOptions => "binance_options",
