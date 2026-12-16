@@ -16,6 +16,7 @@ use crate::{
     system::{System, SystemAuxillaryHandles, config::ExecutionConfig},
 };
 use barter_data::streams::reconnect::stream::ReconnectingStream;
+use barter_execution::client::ExecutionClient;
 use barter_execution::balance::Balance;
 use barter_instrument::{
     Keyed,
@@ -34,6 +35,7 @@ use fnv::FnvHashMap;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 use std::{fmt::Debug, marker::PhantomData};
+use std::time::Duration;
 
 /// Defines how the `Engine` processes input events.
 ///
@@ -249,6 +251,89 @@ impl<'a, Clock, Strategy, Risk, MarketStream, GlobalData, FnInstrumentData>
             .build();
 
         // Construct Engine
+        let engine = Engine::new(clock, state, execution.execution_tx_map, strategy, risk);
+
+        Ok(SystemBuild {
+            engine,
+            engine_feed_mode,
+            audit_mode,
+            market_stream,
+            account_channel: execution.account_channel,
+            execution_build_futures: execution.futures,
+            phantom_event: PhantomData,
+        })
+    }
+
+    /// Build the [`SystemBuild`] using a custom live [`ExecutionClient`].
+    ///
+    /// This is the extension point for venue integrations such as CTP or the mock
+    /// futures client; `args.executions` must be empty when using this method.
+    pub fn build_with_client<Event, InstrumentData, Client>(
+        self,
+        config: Client::Config,
+        request_timeout: Duration,
+    ) -> Result<
+        SystemBuild<
+            Engine<
+                Clock,
+                EngineState<GlobalData, InstrumentData>,
+                MultiExchangeTxMap,
+                Strategy,
+                Risk,
+            >,
+            Event,
+            MarketStream,
+        >,
+        BarterError,
+    >
+    where
+        Clock: EngineClock + Clone + Send + Sync + 'static,
+        FnInstrumentData: Fn(
+            &'a Keyed<InstrumentIndex, Instrument<Keyed<ExchangeIndex, ExchangeId>, AssetIndex>>,
+        ) -> InstrumentData,
+        Client: ExecutionClient + Send + Sync + 'static,
+        Client::Config: Send,
+        Client::AccountStream: Send,
+    {
+        let Self {
+            args:
+                SystemArgs {
+                    instruments,
+                    executions,
+                    clock,
+                    strategy,
+                    risk,
+                    market_stream,
+                    global_data,
+                    instrument_data_init,
+                },
+            engine_feed_mode,
+            audit_mode,
+            trading_state,
+            balances,
+        } = self;
+        if !executions.is_empty() {
+            return Err(BarterError::ExecutionBuilder(
+                "build_with_client requires SystemArgs.executions to be empty".into(),
+            ));
+        }
+        let engine_feed_mode = engine_feed_mode.unwrap_or_default();
+        let audit_mode = audit_mode.unwrap_or_default();
+        let trading_state = trading_state.unwrap_or_default();
+
+        let execution = ExecutionBuilder::new(instruments)
+            .add_live::<Client>(config, request_timeout)?
+            .build();
+
+        let state = EngineStateBuilder::new(instruments, global_data, instrument_data_init)
+            .time_engine_start(clock.time())
+            .trading_state(trading_state)
+            .balances(
+                balances
+                    .into_iter()
+                    .map(|(key, value)| Keyed::new(key, value)),
+            )
+            .build();
         let engine = Engine::new(clock, state, execution.execution_tx_map, strategy, risk);
 
         Ok(SystemBuild {
