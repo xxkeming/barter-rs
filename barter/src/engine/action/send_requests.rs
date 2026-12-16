@@ -236,6 +236,7 @@ mod tests {
             Decimal::ONE,
             OrderKind::Market,
             TimeInForce::GoodUntilCancelled { post_only: false },
+            barter_execution::order::Offset::Auto,
         );
 
         SendRequestsOutput::new(

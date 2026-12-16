@@ -587,6 +587,7 @@ mod tests {
                 quantity: dec!(1),
                 kind: OrderKind::Limit,
                 time_in_force: TimeInForce::GoodUntilEndOfDay,
+                offset: barter_execution::order::Offset::Auto,
             },
         }
     }

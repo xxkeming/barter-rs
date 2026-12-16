@@ -210,6 +210,7 @@ where
                     quantity,
                     kind,
                     time_in_force,
+                    ..
                 },
         } = value;
 

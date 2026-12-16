@@ -1,6 +1,6 @@
 use crate::{
     error::OrderError,
-    order::{OrderEvent, OrderKind, TimeInForce, id::OrderId, state::Cancelled},
+    order::{Offset, OrderEvent, OrderKind, TimeInForce, id::OrderId, state::Cancelled},
 };
 use barter_instrument::{
     Side,
@@ -36,6 +36,8 @@ pub struct RequestOpen {
     pub quantity: Decimal,
     pub kind: OrderKind,
     pub time_in_force: TimeInForce,
+    #[serde(default)]
+    pub offset: Offset,
 }
 
 #[derive(
