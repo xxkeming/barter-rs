@@ -175,6 +175,7 @@ impl MockExchange {
             .map(|(instrument, orders)| InstrumentAccountSnapshot {
                 instrument,
                 orders: orders.into_iter().collect(),
+                positions: Vec::new(),
             })
             .collect();
 

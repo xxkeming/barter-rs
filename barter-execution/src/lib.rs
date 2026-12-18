@@ -29,6 +29,7 @@ use crate::{
     trade::Trade,
 };
 use barter_instrument::{
+    Side,
     asset::{AssetIndex, QuoteAsset, name::AssetNameExchange},
     exchange::{ExchangeId, ExchangeIndex},
     instrument::{InstrumentIndex, name::InstrumentNameExchange},
@@ -37,6 +38,7 @@ use barter_integration::collection::snapshot::Snapshot;
 use chrono::{DateTime, Utc};
 use derive_more::{Constructor, From};
 use order::state::OrderState;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 pub mod balance;
@@ -137,6 +139,20 @@ pub struct InstrumentAccountSnapshot<
     pub instrument: InstrumentKey,
     #[serde(default = "Vec::new")]
     pub orders: Vec<OrderSnapshot<ExchangeKey, AssetKey, InstrumentKey>>,
+    /// Exchange-reported positions for this instrument (used by CTP `Offset::Auto` snapshots).
+    #[serde(default = "Vec::new")]
+    pub positions: Vec<InstrumentPositionSnapshot>,
+}
+
+/// One side's exchange-reported position, with the today / yesterday split kept separate.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize, Constructor,
+)]
+pub struct InstrumentPositionSnapshot {
+    pub side: Side,
+    pub quantity: Decimal,
+    pub quantity_today: Decimal,
+    pub quantity_yesterday: Decimal,
 }
 
 impl<ExchangeKey, AssetKey, InstrumentKey> AccountSnapshot<ExchangeKey, AssetKey, InstrumentKey> {

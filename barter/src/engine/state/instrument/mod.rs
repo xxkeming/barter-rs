@@ -413,6 +413,7 @@ where
                 })
             })
             .collect(),
+        positions: Vec::new(),
     }
 }
 
