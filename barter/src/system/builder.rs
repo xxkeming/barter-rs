@@ -16,8 +16,8 @@ use crate::{
     system::{System, SystemAuxillaryHandles, config::ExecutionConfig},
 };
 use barter_data::streams::reconnect::stream::ReconnectingStream;
-use barter_execution::client::ExecutionClient;
 use barter_execution::balance::Balance;
+use barter_execution::client::ExecutionClient;
 use barter_instrument::{
     Keyed,
     asset::{AssetIndex, ExchangeAsset, name::AssetNameInternal},
@@ -34,8 +34,8 @@ use derive_more::Constructor;
 use fnv::FnvHashMap;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
-use std::{fmt::Debug, marker::PhantomData};
 use std::time::Duration;
+use std::{fmt::Debug, marker::PhantomData};
 
 /// Defines how the `Engine` processes input events.
 ///

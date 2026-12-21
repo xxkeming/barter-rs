@@ -346,44 +346,61 @@ where
             "ExecutionManager shutting down"
         );
 
-        // `Shutdown` can race with requests that were already accepted. Keep polling those
-        // in-flight futures so the client call runs to completion and any account side
-        // effects (e.g. a fill) are applied before the manager exits. The Engine/account
-        // receiver may already be gone here, so response send failures are ignored.
-        while let Some(response_open) = in_flight_opens.next().await {
-            match response_open {
-                Ok(Some(response)) => match self.process_open_response(response) {
-                    Ok(event) => {
-                        let _ = self.response_tx.send(event);
+        // `Shutdown` can race with requests that were already accepted. Keep polling both
+        // in-flight open and cancel futures concurrently so neither blocks the other's
+        // `RequestFuture` timeout, and each client call runs to completion or timeout before
+        // the manager exits. The Engine/account receiver may already be gone here, so
+        // response send failures are ignored.
+        while !in_flight_opens.is_empty() || !in_flight_cancels.is_empty() {
+            let next_cancel_response = if in_flight_cancels.is_empty() {
+                Either::Left(std::future::pending())
+            } else {
+                Either::Right(in_flight_cancels.select_next_some())
+            };
+
+            let next_open_response = if in_flight_opens.is_empty() {
+                Either::Left(std::future::pending())
+            } else {
+                Either::Right(in_flight_opens.select_next_some())
+            };
+
+            tokio::select! {
+                response_cancel = next_cancel_response => {
+                    match response_cancel {
+                        Ok(Some(response)) => match self.process_cancel_response(response) {
+                            Ok(event) => {
+                                let _ = self.response_tx.send(event);
+                            }
+                            Err(error) => warn!(
+                                exchange = %self.indexer.map.exchange.value,
+                                ?error,
+                                "ExecutionManager filtering cancel response during shutdown due to unrecognised index"
+                            ),
+                        },
+                        Err(request) => {
+                            let _ = self.response_tx.send(Self::process_cancel_timeout(request));
+                        }
+                        Ok(None) => {}
                     }
-                    Err(error) => warn!(
-                        exchange = %self.indexer.map.exchange.value,
-                        ?error,
-                        "ExecutionManager filtering open response during shutdown due to unrecognised index"
-                    ),
-                },
-                Err(request) => {
-                    let _ = self.response_tx.send(Self::process_open_timeout(request));
                 }
-                Ok(None) => {}
-            }
-        }
-        while let Some(response_cancel) = in_flight_cancels.next().await {
-            match response_cancel {
-                Ok(Some(response)) => match self.process_cancel_response(response) {
-                    Ok(event) => {
-                        let _ = self.response_tx.send(event);
+                response_open = next_open_response => {
+                    match response_open {
+                        Ok(Some(response)) => match self.process_open_response(response) {
+                            Ok(event) => {
+                                let _ = self.response_tx.send(event);
+                            }
+                            Err(error) => warn!(
+                                exchange = %self.indexer.map.exchange.value,
+                                ?error,
+                                "ExecutionManager filtering open response during shutdown due to unrecognised index"
+                            ),
+                        },
+                        Err(request) => {
+                            let _ = self.response_tx.send(Self::process_open_timeout(request));
+                        }
+                        Ok(None) => {}
                     }
-                    Err(error) => warn!(
-                        exchange = %self.indexer.map.exchange.value,
-                        ?error,
-                        "ExecutionManager filtering cancel response during shutdown due to unrecognised index"
-                    ),
-                },
-                Err(request) => {
-                    let _ = self.response_tx.send(Self::process_cancel_timeout(request));
                 }
-                Ok(None) => {}
             }
         }
     }
