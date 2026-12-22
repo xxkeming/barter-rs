@@ -16,7 +16,9 @@ use barter_execution::order::id::{ClientOrderId, OrderId, StrategyId};
 use barter_execution::order::request::{
     OrderRequestCancel, OrderRequestOpen, RequestCancel, RequestOpen, UnindexedOrderResponseCancel,
 };
-use barter_execution::order::state::{Cancelled, InactiveOrderState, Open, OrderState};
+use barter_execution::order::state::{
+    ActiveOrderState, Cancelled, InactiveOrderState, Open, OrderState,
+};
 use barter_execution::order::{Offset, Order, OrderKey, OrderKind, TimeInForce};
 use barter_execution::trade::Trade;
 use barter_execution::{UnindexedAccountEvent, UnindexedAccountSnapshot};
@@ -38,6 +40,7 @@ use tokio::sync::Notify;
 #[derive(Debug, Clone)]
 struct SlowOpenFastCancelClient {
     open_delay: Duration,
+    cancel_delay: Duration,
     cancel_done: Arc<Notify>,
 }
 
@@ -49,6 +52,7 @@ impl ExecutionClient for SlowOpenFastCancelClient {
     fn new(_: Self::Config) -> Self {
         Self {
             open_delay: Duration::from_millis(300),
+            cancel_delay: Duration::ZERO,
             cancel_done: Arc::new(Notify::new()),
         }
     }
@@ -77,6 +81,9 @@ impl ExecutionClient for SlowOpenFastCancelClient {
         &self,
         request: OrderRequestCancel<ExchangeId, &InstrumentNameExchange>,
     ) -> Option<UnindexedOrderResponseCancel> {
+        if !self.cancel_delay.is_zero() {
+            tokio::time::sleep(self.cancel_delay).await;
+        }
         self.cancel_done.notify_one();
         Some(UnindexedOrderResponseCancel {
             key: OrderKey {
@@ -168,6 +175,7 @@ async fn shutdown_drains_cancels_concurrently_with_slow_opens() {
     let (resp_tx, mut resp_rx) = mpsc_unbounded();
     let client = Arc::new(SlowOpenFastCancelClient {
         open_delay: Duration::from_millis(300),
+        cancel_delay: Duration::ZERO,
         cancel_done: Arc::new(Notify::new()),
     });
 
@@ -247,4 +255,175 @@ async fn shutdown_drains_cancels_concurrently_with_slow_opens() {
         saw_open_timeout,
         "expected timed-out open response during shutdown"
     );
+}
+
+fn test_indexer() -> AccountEventIndexer {
+    let instrument_config = InstrumentConfig {
+        exchange: ExchangeId::Mock,
+        name_exchange: InstrumentNameExchange::from("rb2610"),
+        underlying: Underlying {
+            base: AssetNameExchange::from("rb"),
+            quote: AssetNameExchange::from("cny"),
+        },
+        quote: InstrumentQuoteAsset::UnderlyingQuote,
+        kind: InstrumentKind::Future(FutureContract {
+            contract_size: Decimal::from(10),
+            settlement_asset: AssetNameExchange::from("cny"),
+            expiry: Utc.with_ymd_and_hms(2026, 10, 15, 7, 0, 0).unwrap(),
+        }),
+        spec: None,
+    };
+    let instrument: Instrument<ExchangeId, Asset> = instrument_config.into();
+    let instruments = IndexedInstruments::new(vec![instrument]);
+    let map = Arc::new(ExecutionInstrumentMap::new(
+        Keyed::new(ExchangeIndex(0), ExchangeId::Mock),
+        &instruments,
+    ));
+    AccountEventIndexer::new(map)
+}
+
+#[tokio::test]
+async fn shutdown_drains_fast_open_concurrently_with_slow_cancel() {
+    let indexer = test_indexer();
+    let (req_tx, req_rx) = mpsc_unbounded();
+    let (resp_tx, mut resp_rx) = mpsc_unbounded();
+    let client = Arc::new(SlowOpenFastCancelClient {
+        open_delay: Duration::ZERO,
+        cancel_delay: Duration::from_millis(300),
+        cancel_done: Arc::new(Notify::new()),
+    });
+
+    req_tx
+        .send(ExecutionRequest::Cancel(OrderRequestCancel {
+            key: OrderKey {
+                exchange: ExchangeIndex(0),
+                instrument: InstrumentIndex(0),
+                strategy: StrategyId::unknown(),
+                cid: ClientOrderId::new("cancel-cid"),
+            },
+            state: RequestCancel::new(Some(OrderId::new("open-cid"))),
+        }))
+        .unwrap();
+    req_tx
+        .send(ExecutionRequest::Open(OrderRequestOpen {
+            key: OrderKey {
+                exchange: ExchangeIndex(0),
+                instrument: InstrumentIndex(0),
+                strategy: StrategyId::unknown(),
+                cid: ClientOrderId::new("open-cid"),
+            },
+            state: RequestOpen {
+                side: Side::Buy,
+                price: Decimal::from(3500),
+                quantity: Decimal::ONE,
+                kind: OrderKind::Limit,
+                time_in_force: TimeInForce::GoodUntilEndOfDay,
+                offset: Offset::Open,
+            },
+        }))
+        .unwrap();
+    req_tx.send(ExecutionRequest::Shutdown).unwrap();
+
+    let manager = ExecutionManager::new(
+        req_rx.into_stream(),
+        Duration::from_millis(120),
+        resp_tx,
+        client,
+        indexer,
+    );
+    manager.run().await;
+
+    let mut saw_open_ok = false;
+    let mut saw_cancel_timeout = false;
+    while let Some(event) = resp_rx.rx.recv().await {
+        let barter_execution::AccountEvent { kind, .. } = match event {
+            barter::execution::AccountStreamEvent::Item(item) => item,
+            barter::execution::AccountStreamEvent::Reconnecting(_) => continue,
+        };
+        match kind {
+            AccountEventKind::OrderSnapshot(snapshot) => {
+                assert!(
+                    matches!(
+                        snapshot.value().state,
+                        OrderState::Active(ActiveOrderState::Open(_))
+                    ),
+                    "fast open must not time out behind slow cancel: {:?}",
+                    snapshot.value().state
+                );
+                saw_open_ok = true;
+            }
+            AccountEventKind::OrderCancelled(resp) => {
+                assert!(matches!(
+                    resp.state,
+                    Err(OrderError::Connectivity(ConnectivityError::Timeout))
+                ));
+                saw_cancel_timeout = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        saw_open_ok,
+        "expected successful open response during shutdown"
+    );
+    assert!(
+        saw_cancel_timeout,
+        "expected timed-out cancel response during shutdown"
+    );
+}
+
+#[tokio::test]
+async fn shutdown_completes_when_response_receiver_is_dropped() {
+    let indexer = test_indexer();
+    let (req_tx, req_rx) = mpsc_unbounded();
+    let (resp_tx, resp_rx) = mpsc_unbounded();
+    let cancel_done = Arc::new(Notify::new());
+    let client = Arc::new(SlowOpenFastCancelClient {
+        open_delay: Duration::from_millis(30),
+        cancel_delay: Duration::from_millis(20),
+        cancel_done: Arc::clone(&cancel_done),
+    });
+
+    req_tx
+        .send(ExecutionRequest::Open(OrderRequestOpen {
+            key: OrderKey {
+                exchange: ExchangeIndex(0),
+                instrument: InstrumentIndex(0),
+                strategy: StrategyId::unknown(),
+                cid: ClientOrderId::new("open-cid"),
+            },
+            state: RequestOpen {
+                side: Side::Buy,
+                price: Decimal::from(3500),
+                quantity: Decimal::ONE,
+                kind: OrderKind::Limit,
+                time_in_force: TimeInForce::GoodUntilEndOfDay,
+                offset: Offset::Open,
+            },
+        }))
+        .unwrap();
+    req_tx
+        .send(ExecutionRequest::Cancel(OrderRequestCancel {
+            key: OrderKey {
+                exchange: ExchangeIndex(0),
+                instrument: InstrumentIndex(0),
+                strategy: StrategyId::unknown(),
+                cid: ClientOrderId::new("cancel-cid"),
+            },
+            state: RequestCancel::new(Some(OrderId::new("open-cid"))),
+        }))
+        .unwrap();
+    drop(resp_rx);
+    req_tx.send(ExecutionRequest::Shutdown).unwrap();
+
+    let manager = ExecutionManager::new(
+        req_rx.into_stream(),
+        Duration::from_millis(200),
+        resp_tx,
+        client,
+        indexer,
+    );
+    tokio::time::timeout(Duration::from_secs(2), manager.run())
+        .await
+        .expect("shutdown must drain and exit cleanly even when response_rx is closed");
 }
